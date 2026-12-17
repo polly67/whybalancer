@@ -1,7 +1,7 @@
 name: switch-probe
 
-# Manual probe: create admin user gui, configure auto-login, and use a
-# system LaunchDaemon to survive logout while loginwindow switches sessions.
+# Manual probe: create admin user gui, configure auto-login, and request a
+# native Fast User Switch while preserving the Actions runner session.
 on:
   workflow_dispatch:
 
@@ -79,75 +79,29 @@ jobs:
           echo "autoLoginUser=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null || true)"
           ls -la /etc/kcpassword
 
-      - name: Switch console using a system LaunchDaemon
+      - name: Switch console to gui with Fast User Switching
         run: |
           set -euo pipefail
-          HELPER=/tmp/switch_helper.sh
-          PLIST=/Library/LaunchDaemons/com.switchprobe.helper.plist
-          LOG=/tmp/switch_helper.log
-          cat > "$HELPER" <<'HELPER_EOF'
-          #!/bin/bash
-          exec > /tmp/switch_helper.log 2>&1
-          set +e
-          echo "helper start console=$(stat -f%Su /dev/console) uid=$(id -u)"
-          GUI_USER=gui
-          GUI_UID=$(dscl . -read /Users/"$GUI_USER" UniqueID | awk '{print $2}')
-          echo "GUI_UID=$GUI_UID"
-          CONSOLE_USER=$(stat -f%Su /dev/console)
-          CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null)
-          echo "logging out console user=$CONSOLE_USER uid=$CONSOLE_UID"
-          if [ -n "$CONSOLE_UID" ] && [ "$CONSOLE_UID" != "$GUI_UID" ]; then
-            launchctl bootout "gui/$CONSOLE_UID" 2>&1 || echo "bootout rc=$?"
-          fi
-          sleep 3
-          killall loginwindow 2>&1 || echo "killall loginwindow rc=$?"
+          GUI_UID=$(cat /tmp/gui_uid.txt)
+          CGSESSION="/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
+          test -x "$CGSESSION"
+          echo "before: console=$(stat -f%Su /dev/console), runner_uid=$(id -u), gui_uid=$GUI_UID"
+          "$CGSESSION" -switchToUserID "$GUI_UID" || echo "CGSession rc=$?"
           for i in $(seq 1 90); do
-            cu=$(stat -f%Su /dev/console 2>/dev/null || echo unknown)
-            echo "wait $i console=$cu"
-            if [ "$cu" = "$GUI_USER" ]; then break; fi
+            CONSOLE_USER=$(stat -f%Su /dev/console 2>/dev/null || echo unknown)
+            echo "wait $i console=$CONSOLE_USER"
+            if [ "$CONSOLE_USER" = gui ]; then break; fi
             sleep 1
           done
-          echo "final console=$(stat -f%Su /dev/console)"
-          if [ "$(stat -f%Su /dev/console)" = "$GUI_USER" ]; then
-            launchctl asuser "$GUI_UID" sudo -u "$GUI_USER" /usr/sbin/screencapture -x /tmp/gui-screen.png 2>&1
-            echo "screencapture rc=$?"
-            echo "SWITCH_RESULT=success"
-          else
-            echo "SWITCH_RESULT=failure"
-          fi
-          echo "HELPER_DONE"
-          HELPER_EOF
-          chmod 700 "$HELPER"
-          sudo chown root:wheel "$HELPER"
-          sudo rm -f "$LOG" "$PLIST"
-          sudo tee "$PLIST" >/dev/null <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>Label</key><string>com.switchprobe.helper</string>
-            <key>ProgramArguments</key><array><string>/bin/bash</string><string>$HELPER</string></array>
-            <key>RunAtLoad</key><true/>
-          </dict></plist>
-          EOF
-          sudo chown root:wheel "$PLIST"
-          sudo chmod 644 "$PLIST"
-          sudo plutil -lint "$PLIST"
-          sudo launchctl bootstrap system "$PLIST"
-          for i in $(seq 1 150); do
-            if [ -f "$LOG" ] && grep -q HELPER_DONE "$LOG"; then break; fi
-            sleep 1
-          done
-          echo "=== helper log ==="
-          cat "$LOG" 2>&1 || true
-          if ! grep -q 'SWITCH_RESULT=success' "$LOG"; then
+          echo "after: console=$(stat -f%Su /dev/console)"
+          if [ "$(stat -f%Su /dev/console)" != gui ]; then
+            echo "ERROR: Fast User Switching did not activate gui" >&2
             exit 1
           fi
-          echo "Auto-login switch verified; runner will be recycled after this job."
+          echo "SWITCH_RESULT=success"
 
       - name: Post-switch checks from job shell
         run: |
           set +e
           echo "console=$(stat -f%Su /dev/console)"
-          echo "helper log tail:"
-          tail -25 /tmp/switch_helper.log 2>&1
           echo "job shell still alive uid=$(id -u 2>&1)"
