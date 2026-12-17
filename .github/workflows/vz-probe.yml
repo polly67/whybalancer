@@ -27,6 +27,14 @@ jobs:
           swift --version || true
           xcodebuild -version || true
 
+      - name: Check admin auth (verdict only, no values printed)
+        run: |
+          whoami || true
+          id || true
+          if sudo -n true 2>/dev/null; then echo "SUDO_NOPASSWD: OK"; else echo "SUDO_NOPASSWD: FAIL"; fi
+          if dscl . -authonly /Users/vagrant vagrant 2>/dev/null; then echo "VAGRANT_PASSWORD_IS_VAGRANT: YES"; else echo "VAGRANT_PASSWORD_IS_VAGRANT: NO"; fi
+          dscl . -read /Users/vagrant UserShell NFSHomeDirectory PrimaryGroupID 2>/dev/null || true
+
       - name: Probe Virtualization.framework
         run: |
           set -uo pipefail
