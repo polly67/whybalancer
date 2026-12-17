@@ -1,0 +1,63 @@
+name: bitrise-runner
+
+# Target: Bitrise Build Hub pool "Runner" (label: bitrise-runner-Runner,
+# auto-created by Bitrise as bitrise-runner-<pool-name>).
+# Expected host: vm-osx-goldengate-g2.mac.m6.12c-28g-*
+#   = M6 X-Large (12 CPU / 28 GB) on macOS Golden Gate (osx-goldengate).
+# Bitrise CI equivalent machine_type_id for that size is g2.mac.x-large;
+# Build Hub routing itself is via the runs-on label below.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/bitrise-runner.yml
+
+permissions:
+  contents: read
+
+jobs:
+  runner:
+    name: bitrise-runner-Runner
+    runs-on: bitrise-runner-Runner
+    timeout-minutes: 20
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Install fastfetch
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew:$PATH"
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_ANALYTICS=1
+          if ! command -v fastfetch >/dev/null 2>&1; then
+            brew install fastfetch
+          fi
+          fastfetch --version
+
+      - name: Check specs
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew:$PATH"
+          echo "hostname: $(hostname)"
+          echo "computer_name: $(scutil --get ComputerName 2>/dev/null || hostname)"
+          sw_vers
+          uname -a
+          echo "cpu: $(sysctl -n machdep.cpu.brand_string || true)"
+          echo "cpus: $(sysctl -n hw.ncpu)"
+          echo "mem_bytes: $(sysctl -n hw.memsize)"
+          system_profiler SPSoftwareDataType SPHardwareDataType
+          df -h /
+          xcodebuild -version || true
+          echo "--- fastfetch ---"
+          fastfetch
+          host="$(scutil --get ComputerName 2>/dev/null || hostname)"
+          case "$host" in
+            *osx-goldengate*g2.mac.m6.12c-28g*)
+              echo "OK: $host matches osx-goldengate / g2.mac.m6.12c-28g" ;;
+            *)
+              echo "::warning::Expected vm-osx-goldengate-g2.mac.m6.12c-28g-*, got: $host" ;;
+          esac
+      # stop here: no build/deploy steps after the specs check
