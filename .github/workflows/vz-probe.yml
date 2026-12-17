@@ -39,31 +39,26 @@ jobs:
           echo "root AuthenticationAuthority (hash redacted):"
           sudo dscl . -read /Users/root AuthenticationAuthority 2>/dev/null | sed -E 's/;ShadowHash;[^ ]*/;ShadowHash;<redacted>/g; s/;SecureToken;[^ ]*/;SecureToken;<redacted>/g' || true
           dscl . -read /Users/vagrant UserShell NFSHomeDirectory PrimaryGroupID 2>/dev/null || true
-          NEWPASS=$(python3 -c "import secrets,string; a=string.ascii_letters+string.digits; print(''.join(secrets.choice(a) for _ in range(14)) + 'A1!')")
-          echo "--- manual create gui3 with Basic AuthenticationAuthority ---"
-          NEWUID=$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2>=501{print $2}' | sort -n | tail -n1); NEWUID=$((NEWUID+1)); echo "NEWUID=$NEWUID"
-          sudo dscl . -create /Users/gui3 || true
-          sudo dscl . -create /Users/gui3 RealName 'Gui User' || true
-          sudo dscl . -create /Users/gui3 UniqueID "$NEWUID" || true
-          sudo dscl . -create /Users/gui3 PrimaryGroupID 20 || true
-          sudo dscl . -create /Users/gui3 NFSHomeDirectory /Users/gui3 || true
-          sudo dscl . -create /Users/gui3 UserShell /bin/zsh || true
-          sudo dscl . -create /Users/gui3 GUID "$(uuidgen)" || true
-          sudo dscl . -create /Users/gui3 AuthenticationAuthority ';Basic;/Local/Default' || true
-          sudo dscl . -append /Groups/admin GroupMembership gui3 || true
-          if ERR=$(sudo dscl . -passwd /Users/gui3 "$NEWPASS" 2>&1); then echo "GUI3_DSCL_PASSWD: OK"; else echo "GUI3_DSCL_PASSWD: FAIL err=$ERR"; fi
+          NEWPASS=$(python3 -c "import secrets,string; a=string.ascii_letters+string.digits; print(''.join(secrets.choice(a) for _ in range(16)))")
+          echo "--- manual create gui4, auth controls ---"
+          NEWUID=$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2>=501{print $2}' | sort -n | tail -n1); NEWUID=$((NEWUID+1)); echo "NEWUID=$NEWUID passlen=${#NEWPASS}"
+          sudo dscl . -create /Users/gui4 || true
+          sudo dscl . -create /Users/gui4 RealName 'Gui User' || true
+          sudo dscl . -create /Users/gui4 UniqueID "$NEWUID" || true
+          sudo dscl . -create /Users/gui4 PrimaryGroupID 20 || true
+          sudo dscl . -create /Users/gui4 NFSHomeDirectory /Users/gui4 || true
+          sudo dscl . -create /Users/gui4 UserShell /bin/zsh || true
+          sudo dscl . -create /Users/gui4 GUID "$(uuidgen)" || true
+          sudo dscl . -create /Users/gui4 AuthenticationAuthority ';Basic;/Local/Default' || true
+          sudo dscl . -append /Groups/admin GroupMembership gui4 || true
+          if ERR=$(sudo dscl . -passwd /Users/gui4 "$NEWPASS" 2>&1); then echo "GUI4_DSCL_PASSWD: OK"; else echo "GUI4_DSCL_PASSWD: FAIL err=$ERR"; fi
           sleep 2
-          if dscl . -authonly /Users/gui3 "$NEWPASS" 2>/dev/null; then echo "GUI3_AUTH_DSCL: YES"; else echo "GUI3_AUTH_DSCL: NO"; fi
-          echo "gui3 AuthenticationAuthority (redacted):"
-          sudo dscl . -read /Users/gui3 AuthenticationAuthority 2>/dev/null | sed -E 's/;ShadowHash;[^ ]*/;ShadowHash;<redacted>/g; s/;SecureToken;[^ ]*/;SecureToken;<redacted>/g' || true
-          echo "--- expect+passwd fallback for gui3 ---"
+          if dscl . -authonly /Users/gui4 "$NEWPASS" 2>/dev/null; then echo "GUI4_AUTH_FORM1: YES"; else echo "GUI4_AUTH_FORM1: NO"; fi
+          if dscl /Local/Default -authonly gui4 "$NEWPASS" 2>/dev/null; then echo "GUI4_AUTH_FORM2: YES"; else echo "GUI4_AUTH_FORM2: NO"; fi
           if command -v expect >/dev/null 2>&1; then
-            expect -c "spawn sudo passwd gui3; expect \"New password:\"; send \"$NEWPASS\r\"; expect \"Retype new password:\"; send \"$NEWPASS\r\"; expect eof" 2>&1 | tail -n 5 || true
+            expect -c "spawn su gui4 -c id; expect \"Password:\"; send \"$NEWPASS\r\"; expect eof" 2>&1 | grep -E 'uid=|Permission|denied|Sorry' || true
           fi
-          sleep 1
-          if dscl . -authonly /Users/gui3 "$NEWPASS" 2>/dev/null; then echo "GUI3_AUTH_AFTER_PASSWD: YES"; else echo "GUI3_AUTH_AFTER_PASSWD: NO"; fi
-          sudo createhomedir -c -u gui3 2>&1 | tail -n 3 || true
-          id gui3 2>/dev/null || true
+          sudo createhomedir -c -u gui4 2>&1 | tail -n 2 || true
           unset NEWPASS
 
       - name: Probe Virtualization.framework
