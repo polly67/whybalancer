@@ -127,24 +127,22 @@ jobs:
             <key>Label</key><string>com.switchprobe.helper</string>
             <key>ProgramArguments</key><array><string>/bin/bash</string><string>$HELPER</string></array>
             <key>RunAtLoad</key><true/>
-            <key>StandardOutPath</key><string>$LOG</string>
-            <key>StandardErrorPath</key><string>$LOG</string>
           </dict></plist>
           EOF
           sudo chown root:wheel "$PLIST"
           sudo chmod 644 "$PLIST"
+          sudo plutil -lint "$PLIST"
           sudo launchctl bootstrap system "$PLIST"
           for i in $(seq 1 150); do
             if [ -f "$LOG" ] && grep -q HELPER_DONE "$LOG"; then break; fi
             sleep 1
           done
           echo "=== helper log ==="
-          sudo cat "$LOG" 2>&1 || true
-          if ! sudo grep -q 'SWITCH_RESULT=success' "$LOG"; then
+          cat "$LOG" 2>&1 || true
+          if ! grep -q 'SWITCH_RESULT=success' "$LOG"; then
             exit 1
           fi
-          sudo launchctl bootout system/com.switchprobe.helper 2>/dev/null || true
-          sudo rm -f "$PLIST" "$HELPER"
+          echo "Auto-login switch verified; runner will be recycled after this job."
 
       - name: Post-switch checks from job shell
         run: |
