@@ -1,0 +1,119 @@
+name: switch-probe
+
+# Manual probe: create the second admin profile (gui) with the runner
+# password, enable auto-login for it, log out vagrant's GUI session and
+# verify the console switches to gui while the Actions job survives.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  switch-probe:
+    name: switch-probe
+    runs-on: bitrise-runner-Runner
+    timeout-minutes: 15
+    steps:
+      - name: Pre-switch diagnostics
+        run: |
+          set -uo pipefail
+          echo "whoami: $(whoami) uid=$(id -u)"
+          echo "console user: $(stat -f%Su /dev/console)"
+          echo "launchctl managername: $(launchctl managername 2>/dev/null || true)"
+          echo "--- who ---"
+          who || true
+          echo "--- runner-ish processes ---"
+          ps -axo pid,ppid,user,command | grep -iE 'Runner|runner|Actions|agent' | grep -v grep | head -25 || true
+          echo "--- loginwindow prefs ---"
+          defaults read /Library/Preferences/com.apple.loginwindow 2>/dev/null | head -40 || true
+          echo "--- fdesetup ---"
+          sudo fdesetup status 2>&1 || true
+          echo "--- launchctl print gui/501 (head) ---"
+          sudo launchctl print gui/501 2>&1 | head -15 || true
+
+      - name: Create gui user with runner password
+        env:
+          GUI_USER: gui
+          GUI_PASS: ${{ secrets.SUNSHINE_PASSWORD }}
+        run: |
+          set -uo pipefail
+          if [ -z "${GUI_PASS:-}" ]; then echo "ERROR: SUNSHINE_PASSWORD not set" >&2; exit 1; fi
+          if dscl . -read /Users/"$GUI_USER" >/dev/null 2>&1; then
+            sudo dscl . -delete /Users/"$GUI_USER" || true
+          fi
+          NEWUID=$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2>=501{print $2}' | sort -n | tail -n1)
+          NEWUID=$((NEWUID+1))
+          sudo dscl . -create /Users/"$GUI_USER"
+          sudo dscl . -create /Users/"$GUI_USER" RealName 'Gui User'
+          sudo dscl . -create /Users/"$GUI_USER" UniqueID "$NEWUID"
+          sudo dscl . -create /Users/"$GUI_USER" PrimaryGroupID 20
+          sudo dscl . -create /Users/"$GUI_USER" NFSHomeDirectory /Users/"$GUI_USER"
+          sudo dscl . -create /Users/"$GUI_USER" UserShell /bin/zsh
+          sudo dscl . -create /Users/"$GUI_USER" GUID "$(uuidgen)"
+          sudo dscl . -create /Users/"$GUI_USER" AuthenticationAuthority ';Basic;/Local/Default'
+          sudo dscl . -append /Groups/admin GroupMembership "$GUI_USER"
+          sudo dscl . -passwd /Users/"$GUI_USER" "$GUI_PASS" && echo "GUI_DSCL_PASSWD: OK"
+          sudo createhomedir -c -u "$GUI_USER" >/dev/null 2>&1 || true
+          sleep 2
+          if dscl /Local/Default -authonly "$GUI_USER" "$GUI_PASS" 2>/dev/null; then echo "GUI_AUTH: OK"; else echo "GUI_AUTH: FAIL"; exit 1; fi
+          echo "NEWUID=$NEWUID"
+          echo "$NEWUID" > /tmp/gui_uid.txt
+
+      - name: Configure auto-login for gui
+        env:
+          GUI_USER: gui
+          GUI_PASS: ${{ secrets.SUNSHINE_PASSWORD }}
+        run: |
+          set -uo pipefail
+          python3 - "$GUI_PASS" > /tmp/kcpassword.bin <<'PY'
+          import sys
+          pw = sys.argv[1].encode()
+          key = bytes([0x7D,0x89,0x52,0x23,0xD2,0xBC,0xDD,0xEA,0xA3,0xB9,0x1F])
+          out = bytes(pw[i] ^ key[i % len(key)] for i in range(len(pw)))
+          pad = (-len(out)) % 12
+          if pad == 0:
+              pad = 12
+          out += b'\x00' * pad
+          sys.stdout.buffer.write(out)
+          PY
+          sudo cp /tmp/kcpassword.bin /etc/kcpassword
+          sudo chown root:wheel /etc/kcpassword
+          sudo chmod 600 /etc/kcpassword
+          rm -f /tmp/kcpassword.bin
+          sudo defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser -string "$GUI_USER"
+          GUI_UID=$(cat /tmp/gui_uid.txt)
+          sudo defaults write /Library/Preferences/com.apple.loginwindow autoLoginUserUID -int "$GUI_UID"
+          echo "autoLoginUser=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null || true)"
+          echo "autoLoginUserUID=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUserUID 2>/dev/null || true)"
+          ls -la /etc/kcpassword
+
+      - name: Switch console to gui (logout vagrant)
+        run: |
+          set -uo pipefail
+          echo "before: console=$(stat -f%Su /dev/console) who=$(who | tr '\n' ';')"
+          sudo launchctl bootout gui/501 2>&1 || echo "bootout gui/501 rc=$?"
+          for i in $(seq 1 45); do
+            cu=$(stat -f%Su /dev/console 2>/dev/null || echo unknown)
+            echo "[$i] console=$cu who=$(who | tr '\n' ';')"
+            if [ "$cu" = "gui" ]; then break; fi
+            sleep 2
+          done
+          echo "after: console=$(stat -f%Su /dev/console)"
+          who || true
+          echo "--- gui domain ---"
+          sudo launchctl print gui/502 2>&1 | head -10 || true
+
+      - name: Post-switch checks
+        run: |
+          set -uo pipefail
+          GUI_UID=$(cat /tmp/gui_uid.txt)
+          echo "console=$(stat -f%Su /dev/console)"
+          echo "who: $(who | tr '\n' ';')"
+          sudo launchctl asuser "$GUI_UID" sudo -u gui id 2>&1 || echo "asuser id rc=$?"
+          sudo launchctl asuser "$GUI_UID" sudo -u gui /usr/sbin/screencapture -x /tmp/gui-screen.png 2>&1
+          echo "screencapture rc=$?"
+          ls -la /tmp/gui-screen.png 2>&1 || true
+          sudo launchctl asuser "$GUI_UID" sudo -u gui osascript -e 'tell application "Finder" to get name of startup disk' 2>&1 || echo "osascript rc=$?"
+          sudo launchctl asuser "$GUI_UID" sudo -u gui /usr/bin/python3 -c "import subprocess; print(subprocess.run(['/usr/sbin/screencapture','-x','/tmp/gui-screen2.png'],capture_output=True,text=True))" 2>&1 || true
+          ls -la /tmp/gui-screen2.png 2>&1 || true
