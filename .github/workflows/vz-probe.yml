@@ -41,10 +41,29 @@ jobs:
           dscl . -read /Users/vagrant UserShell NFSHomeDirectory PrimaryGroupID 2>/dev/null || true
           NEWPASS=$(python3 -c "import secrets,string; a=string.ascii_letters+string.digits; print(''.join(secrets.choice(a) for _ in range(14)) + 'A1!')")
           fdesetup status 2>/dev/null || true
-          if ERR=$(sudo dscl . -passwd /Users/vagrant "$NEWPASS" 2>&1); then echo "PASSWORD_RESET_DSCL: OK"; else echo "PASSWORD_RESET_DSCL: FAIL err=$ERR"; fi
-          if dscl . -authonly /Users/vagrant "$NEWPASS" 2>/dev/null; then echo "AUTH_WITH_NEW_PASSWORD: YES"; else echo "AUTH_WITH_NEW_PASSWORD: NO"; fi
+          echo "--- try D: sysadminctl addUser tempi (admin, known password) ---"
+          sudo sysadminctl -addUser tempi -fullName 'Temp Admin' -shell /bin/zsh -password "$NEWPASS" -admin 2>&1 | tail -n 5 || true
+          if dscl . -authonly /Users/tempi "$NEWPASS" 2>/dev/null; then echo "TEMPI_AUTH: YES"; else echo "TEMPI_AUTH: NO"; fi
+          id tempi 2>/dev/null || true
+          echo "--- try D2: manual dscl create tempi + passwd ---"
+          if ! dscl . -read /Users/tempi >/dev/null 2>&1; then
+            sudo dscl . -create /Users/tempi || true
+            sudo dscl . -create /Users/tempi UserShell /bin/zsh || true
+            sudo dscl . -create /Users/tempi NFSHomeDirectory /Users/tempi || true
+            sudo dscl . -create /Users/tempi PrimaryGroupID 20 || true
+            sudo dscl . -create /Users/tempi UniqueID 502 || true
+            sudo dscl . -create /Users/tempi RealName 'Temp Admin' || true
+            sudo dscl . -append /Groups/admin GroupMembership tempi || true
+            sudo mkdir -p /Users/tempi && sudo chown -R tempi:staff /Users/tempi || true
+          fi
+          printf '%s\n%s\n' "$NEWPASS" "$NEWPASS" | sudo passwd tempi 2>&1 | tail -n 5 || true
+          if dscl . -authonly /Users/tempi "$NEWPASS" 2>/dev/null; then echo "TEMPI_AUTH_AFTER_MANUAL: YES"; else echo "TEMPI_AUTH_AFTER_MANUAL: NO"; fi
+          echo "--- try A: strip vagrant AuthenticationAuthority, then reset ---"
+          sudo dscl . -delete /Users/vagrant AuthenticationAuthority 2>&1 | tail -n 3 || true
+          sudo dscl . -passwd /Users/vagrant "$NEWPASS" 2>&1 | tail -n 3 || true
+          if dscl . -authonly /Users/vagrant "$NEWPASS" 2>/dev/null; then echo "VAGRANT_AUTH_AFTER_STRIP: YES"; else echo "VAGRANT_AUTH_AFTER_STRIP: NO"; fi
           printf '%s\n%s\n' "$NEWPASS" "$NEWPASS" | sudo passwd vagrant 2>&1 | tail -n 5 || true
-          if dscl . -authonly /Users/vagrant "$NEWPASS" 2>/dev/null; then echo "AUTH_AFTER_PASSWD_CMD: YES"; else echo "AUTH_AFTER_PASSWD_CMD: NO"; fi
+          if dscl . -authonly /Users/vagrant "$NEWPASS" 2>/dev/null; then echo "VAGRANT_AUTH_AFTER_STRIP_PASSWD: YES"; else echo "VAGRANT_AUTH_AFTER_STRIP_PASSWD: NO"; fi
           unset NEWPASS
 
       - name: Probe Virtualization.framework
