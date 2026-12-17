@@ -93,7 +93,10 @@ jobs:
           set -uo pipefail
           echo "before: console=$(stat -f%Su /dev/console) who=$(who | tr '\n' ';')"
           sudo launchctl bootout gui/501 2>&1 || echo "bootout gui/501 rc=$?"
-          for i in $(seq 1 45); do
+          sleep 8
+          echo "--- restarting loginwindow to trigger auto-login ---"
+          sudo killall loginwindow 2>&1 || echo "killall loginwindow rc=$?"
+          for i in $(seq 1 60); do
             cu=$(stat -f%Su /dev/console 2>/dev/null || echo unknown)
             echo "[$i] console=$cu who=$(who | tr '\n' ';')"
             if [ "$cu" = "gui" ]; then break; fi
@@ -106,14 +109,18 @@ jobs:
 
       - name: Post-switch checks
         run: |
-          set -uo pipefail
+          set +e
           GUI_UID=$(cat /tmp/gui_uid.txt)
           echo "console=$(stat -f%Su /dev/console)"
           echo "who: $(who | tr '\n' ';')"
-          sudo launchctl asuser "$GUI_UID" sudo -u gui id 2>&1 || echo "asuser id rc=$?"
-          sudo launchctl asuser "$GUI_UID" sudo -u gui /usr/sbin/screencapture -x /tmp/gui-screen.png 2>&1
-          echo "screencapture rc=$?"
-          ls -la /tmp/gui-screen.png 2>&1 || true
-          sudo launchctl asuser "$GUI_UID" sudo -u gui osascript -e 'tell application "Finder" to get name of startup disk' 2>&1 || echo "osascript rc=$?"
-          sudo launchctl asuser "$GUI_UID" sudo -u gui /usr/bin/python3 -c "import subprocess; print(subprocess.run(['/usr/sbin/screencapture','-x','/tmp/gui-screen2.png'],capture_output=True,text=True))" 2>&1 || true
-          ls -la /tmp/gui-screen2.png 2>&1 || true
+          sudo launchctl print gui/"$GUI_UID" 2>&1 | head -8
+          echo "--- asuser id ---"
+          sudo launchctl asuser "$GUI_UID" sudo -u gui id 2>&1; echo "asuser id rc=$?"
+          echo "--- screencapture as gui ---"
+          sudo launchctl asuser "$GUI_UID" sudo -u gui /usr/sbin/screencapture -x /tmp/gui-screen.png 2>&1; echo "screencapture rc=$?"
+          ls -la /tmp/gui-screen.png 2>&1
+          echo "--- osascript as gui ---"
+          sudo launchctl asuser "$GUI_UID" sudo -u gui osascript -e 'tell application "Finder" to get name of startup disk' 2>&1; echo "osascript rc=$?"
+          echo "--- processes owned by gui ---"
+          ps -axo pid,user,command | awk '$2=="gui"' | head -15
+          echo "done"
