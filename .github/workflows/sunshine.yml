@@ -16,7 +16,7 @@ jobs:
   sunshine:
     name: Sunshine + Tailscale (Bitrise M6)
     runs-on: bitrise-runner-Runner
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       # 1. Install display tools first (needed to create the display)
       - name: Install BetterDisplay & displayplacer
@@ -191,7 +191,29 @@ jobs:
           rm -f /tmp/ts-authkey
           echo "Tailscale: $(sudo tailscale ip -4 | head -n1) host=$TS_HOST"
 
-      # 6. CSRF FIX + credentials + preflight:
+      # 6. Region check: public-IP geolocation + timezone + nearest
+      #    Tailscale DERP relay. Written to the connection-info artifact.
+      - name: Check runner region
+        run: |
+          set -uo pipefail
+          mkdir -p /tmp/conn-info
+          TZNAME=$(sudo systemsetup -gettimezone 2>/dev/null | sed 's/Time Zone: //' || systemsetup -gettimezone 2>/dev/null | sed 's/Time Zone: //' || echo unknown)
+          echo "timezone: $TZNAME"
+          date
+          GEO=$(curl -fsSL --max-time 10 https://ipinfo.io/json 2>/dev/null || curl -fsSL --max-time 10 "https://ip-api.com/json/?fields=status,country,regionName,city,isp,query" 2>/dev/null || echo "{}")
+          echo "public-ip geolocation: $GEO"
+          echo "--- tailscale netcheck ---"
+          sudo tailscale netcheck 2>&1 | head -n 30 || true
+          {
+            echo "timezone: $TZNAME"
+            date
+            echo "public_ip_geolocation_json: $GEO"
+            echo "--- tailscale netcheck ---"
+            sudo tailscale netcheck 2>&1 | head -n 40 || true
+          } > /tmp/conn-info/region-info.txt 2>&1 || true
+          cat /tmp/conn-info/region-info.txt
+
+      # 7. CSRF FIX + credentials + preflight:
       #    rewrite csrf_allowed_origins to include the Tailscale IPv4/IPv6,
       #    FQDN and hostname origins on :47990, set Web UI credentials,
       #    then prove the fix by POSTing /api/pin with a Tailscale Origin.
@@ -365,7 +387,7 @@ jobs:
           path: /tmp/conn-info/
           retention-days: 1
 
-      # 7. Keep Sunshine alive until the job timeout (120 min) or manual
+      # 8. Keep Sunshine alive until the job timeout (180 min) or manual
       #    cancel. Cancel this run in the GitHub UI when done streaming.
       - name: Start Sunshine & keep session alive
         env:
@@ -388,7 +410,7 @@ jobs:
           echo "Username:          $SUN_USER"
           echo "Password:          (the SUNSHINE_PASSWORD repo secret)"
           echo "Moonlight:         add host $TS_IP, then approve the PIN in the Web UI"
-          echo "Session ends at job timeout (120 min) - cancel this run when done"
+          echo "Session ends at job timeout (180 min) - cancel this run when done"
           echo "=========================================================="
 
           while true; do
