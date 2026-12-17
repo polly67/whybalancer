@@ -33,6 +33,11 @@ jobs:
           id || true
           if sudo -n true 2>/dev/null; then echo "SUDO_NOPASSWD: OK"; else echo "SUDO_NOPASSWD: FAIL"; fi
           if dscl . -authonly /Users/vagrant vagrant 2>/dev/null; then echo "VAGRANT_PASSWORD_IS_VAGRANT: YES"; else echo "VAGRANT_PASSWORD_IS_VAGRANT: NO"; fi
+          if dscl . -authonly /Users/vagrant "" 2>/dev/null; then echo "VAGRANT_PASSWORD_EMPTY: YES"; else echo "VAGRANT_PASSWORD_EMPTY: NO"; fi
+          echo "vagrant AuthenticationAuthority (hash redacted):"
+          sudo dscl . -read /Users/vagrant AuthenticationAuthority 2>/dev/null | sed -E 's/;ShadowHash;[^ ]*/;ShadowHash;<redacted>/g; s/;SecureToken;[^ ]*/;SecureToken;<redacted>/g' || true
+          echo "root AuthenticationAuthority (hash redacted):"
+          sudo dscl . -read /Users/root AuthenticationAuthority 2>/dev/null | sed -E 's/;ShadowHash;[^ ]*/;ShadowHash;<redacted>/g; s/;SecureToken;[^ ]*/;SecureToken;<redacted>/g' || true
           dscl . -read /Users/vagrant UserShell NFSHomeDirectory PrimaryGroupID 2>/dev/null || true
 
       - name: Probe Virtualization.framework
