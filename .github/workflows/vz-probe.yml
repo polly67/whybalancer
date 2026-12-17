@@ -1,0 +1,112 @@
+name: vz-probe
+
+# Manual probe: does this Build Hub macOS runner support
+# Apple Virtualization.framework / nested virtualization inside the runner?
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vz-probe:
+    name: vz-probe
+    runs-on: bitrise-runner-Runner
+    timeout-minutes: 10
+    steps:
+      - name: Host diagnostics
+        run: |
+          set -uo pipefail
+          sw_vers || true
+          uname -a || true
+          echo "kern.hv_support: $(sysctl -n kern.hv_support 2>/dev/null || echo unknown)"
+          echo "cpu: $(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)"
+          echo "cpus: $(sysctl -n hw.ncpu 2>/dev/null || true)"
+          system_profiler SPHardwareDataType 2>/dev/null | grep -E 'Model|Chip|Cores|Memory' || true
+          system_profiler SPDisplaysDataType 2>/dev/null | head -n 20 || true
+          swift --version || true
+          xcodebuild -version || true
+
+      - name: Probe Virtualization.framework
+        run: |
+          set -uo pipefail
+          mkdir -p /tmp/vzprobe
+          truncate -s 64M /tmp/vzprobe/disk.img || dd if=/dev/zero of=/tmp/vzprobe/disk.img bs=1m count=64
+          cat > /tmp/vzprobe/probe.swift <<'SWIFT'
+          import Foundation
+          import Virtualization
+
+          func log(_ s: String) { print(s); fflush(stdout) }
+
+          log("VZ_IS_SUPPORTED: \(VZVirtualMachine.isSupported)")
+          let nestedSupported = VZGenericPlatformConfiguration.isNestedVirtualizationSupported
+          log("VZ_NESTED_SUPPORTED: \(nestedSupported)")
+
+          let config = VZVirtualMachineConfiguration()
+          config.cpuCount = 1
+          config.memorySize = 1 << 30
+          let platform = VZGenericPlatformConfiguration()
+          if nestedSupported {
+              platform.isNestedVirtualizationEnabled = true
+          }
+          config.platform = platform
+          log("VZ_NESTED_ENABLED_SET: \(platform.isNestedVirtualizationEnabled)")
+
+          let efi = VZEFIBootLoader()
+          let storeURL = URL(fileURLWithPath: "/tmp/vzprobe/nvram.fd")
+          do {
+              efi.variableStore = try VZEFIVariableStore(creatingVariableStoreAt: storeURL, options: [])
+              config.bootLoader = efi
+          } catch {
+              log("VZ_EFI_STORE_FAIL: \(error)")
+          }
+
+          do {
+              let diskURL = URL(fileURLWithPath: "/tmp/vzprobe/disk.img")
+              let attachment = try VZDiskImageStorageDeviceAttachment(url: diskURL, readOnly: false)
+              config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: attachment)]
+          } catch {
+              log("VZ_DISK_FAIL: \(error)")
+          }
+
+          let network = VZVirtioNetworkDeviceConfiguration()
+          network.attachment = VZNATNetworkDeviceAttachment()
+          config.networkDevices = [network]
+          config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
+
+          do {
+              try config.validate()
+              log("VZ_CONFIG_VALIDATE: OK")
+          } catch {
+              let e = error as NSError
+              log("VZ_CONFIG_VALIDATE: FAIL domain=\(e.domain) code=\(e.code) desc=\(e.localizedDescription)")
+          }
+
+          let vm = VZVirtualMachine(configuration: config)
+          log("VZ_CAN_START: \(vm.canStart)")
+          let sem = DispatchSemaphore(value: 0)
+          var startResult = "TIMEOUT"
+          vm.start { result in
+              switch result {
+              case .success:
+                  startResult = "SUCCESS"
+              case .failure(let error):
+                  let e = error as NSError
+                  startResult = "FAIL domain=\(e.domain) code=\(e.code) desc=\(e.localizedDescription)"
+              }
+              sem.signal()
+          }
+          if sem.wait(timeout: .now() + 30) == .timedOut {
+              log("VZ_START: TIMEOUT after 30s")
+          } else {
+              log("VZ_START: \(startResult)")
+              if startResult == "SUCCESS" {
+                  log("VZ_STATE_AFTER_START: \(vm.state.rawValue)")
+                  let stopSem = DispatchSemaphore(value: 0)
+                  vm.stop { _ in stopSem.signal() }
+                  _ = stopSem.wait(timeout: .now() + 15)
+                  log("VZ_STOP_DONE")
+              }
+          }
+          SWIFT
+          swift /tmp/vzprobe/probe.swift 2>&1 || echo "VZ_PROBE_SWIFT_EXIT: $?"
