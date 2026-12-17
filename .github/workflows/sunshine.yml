@@ -213,6 +213,57 @@ jobs:
           } > /tmp/conn-info/region-info.txt 2>&1 || true
           cat /tmp/conn-info/region-info.txt
 
+      # 6b. Create a second admin profile (gui) with a known password.
+      #     The base image's `vagrant` account has an unpublished random
+      #     password and SecureToken blocks root resets, so GUI admin prompts
+      #     (e.g. .pkg installers) can't be answered with vagrant. A manually
+      #     created admin account with a ;Basic; AuthenticationAuthority
+      #     authenticates normally (verified on a throwaway runner).
+      - name: Create second admin profile (gui)
+        env:
+          GUI_USER: gui
+          GUI_PASS: ${{ secrets.GUI_PASSWORD }}
+        run: |
+          set -uo pipefail
+          if [ -z "${GUI_PASS:-}" ]; then
+            echo "ERROR: GUI_PASSWORD secret is not set on this repo" >&2
+            exit 1
+          fi
+          if dscl . -read /Users/"$GUI_USER" >/dev/null 2>&1; then
+            sudo dscl . -delete /Users/"$GUI_USER" || true
+          fi
+          NEWUID=$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2>=501{print $2}' | sort -n | tail -n1)
+          NEWUID=$((NEWUID+1))
+          sudo dscl . -create /Users/"$GUI_USER"
+          sudo dscl . -create /Users/"$GUI_USER" RealName 'Gui User'
+          sudo dscl . -create /Users/"$GUI_USER" UniqueID "$NEWUID"
+          sudo dscl . -create /Users/"$GUI_USER" PrimaryGroupID 20
+          sudo dscl . -create /Users/"$GUI_USER" NFSHomeDirectory /Users/"$GUI_USER"
+          sudo dscl . -create /Users/"$GUI_USER" UserShell /bin/zsh
+          sudo dscl . -create /Users/"$GUI_USER" GUID "$(uuidgen)"
+          sudo dscl . -create /Users/"$GUI_USER" AuthenticationAuthority ';Basic;/Local/Default'
+          sudo dscl . -append /Groups/admin GroupMembership "$GUI_USER"
+          if ERR=$(sudo dscl . -passwd /Users/"$GUI_USER" "$GUI_PASS" 2>&1); then
+            echo "GUI_DSCL_PASSWD: OK"
+          else
+            echo "GUI_DSCL_PASSWD: FAIL err=$ERR" >&2
+            exit 1
+          fi
+          sudo createhomedir -c -u "$GUI_USER" >/dev/null 2>&1 || true
+          sleep 2
+          if dscl /Local/Default -authonly "$GUI_USER" "$GUI_PASS" 2>/dev/null; then
+            echo "GUI_AUTH: OK"
+            GUI_AUTH="ok"
+          else
+            echo "GUI_AUTH: FAIL" >&2
+            exit 1
+          fi
+          echo "Second admin profile ready: $GUI_USER (uid $NEWUID, admin, password = GUI_PASSWORD repo secret)"
+          mkdir -p /tmp/conn-info
+          printf '%s\n' "$GUI_USER" > /tmp/conn-info/gui-username.txt
+          printf '%s\n' "$NEWUID" > /tmp/conn-info/gui-uid.txt
+          printf '%s\n' "$GUI_AUTH" > /tmp/conn-info/gui-auth.txt
+
       # 7. CSRF FIX + credentials + preflight:
       #    rewrite csrf_allowed_origins to include the Tailscale IPv4/IPv6,
       #    FQDN and hostname origins on :47990, set Web UI credentials,
@@ -338,9 +389,12 @@ jobs:
           cp /tmp/sunshine-preflight.log /tmp/conn-info/sunshine-preflight.log 2>/dev/null || true
           CPU_CHIP=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo unknown)
           MACOS_VER=$(sw_vers -productVersion 2>/dev/null || echo unknown)
-          python3 - "$TS_IP" "$TS_IPV6" "$TS_FQDN" "$TS_HOST" "$SUN_USER" "$CSRF_STATUS" "$STREAM_CG_ID" "$ACTIVE_RES" "$CAPTURE_STATUS" "$CPU_CHIP" "$MACOS_VER" << 'PYEOF' > /tmp/conn-info/connection-info.json
+          GUI_USER=$(cat /tmp/conn-info/gui-username.txt 2>/dev/null || echo gui)
+          GUI_UID=$(cat /tmp/conn-info/gui-uid.txt 2>/dev/null || echo unknown)
+          GUI_AUTH=$(cat /tmp/conn-info/gui-auth.txt 2>/dev/null || echo unknown)
+          python3 - "$TS_IP" "$TS_IPV6" "$TS_FQDN" "$TS_HOST" "$SUN_USER" "$CSRF_STATUS" "$STREAM_CG_ID" "$ACTIVE_RES" "$CAPTURE_STATUS" "$CPU_CHIP" "$MACOS_VER" "$GUI_USER" "$GUI_UID" "$GUI_AUTH" << 'PYEOF' > /tmp/conn-info/connection-info.json
           import json, sys
-          ip4, ip6, fqdn, host, user, csrf, disp_id, active_res, cap_status, cpu_chip, macos_ver = sys.argv[1:12]
+          ip4, ip6, fqdn, host, user, csrf, disp_id, active_res, cap_status, cpu_chip, macos_ver, gui_user, gui_uid, gui_auth = sys.argv[1:15]
           print(json.dumps({
               "tailscale_ipv4": ip4,
               "tailscale_ipv6": ip6,
@@ -350,6 +404,10 @@ jobs:
               "sunshine_web_ui_fqdn": f"https://{fqdn}:47990" if fqdn else "",
               "username": user,
               "password": "SUNSHINE_PASSWORD repo secret (see owner)",
+              "gui_profile_username": gui_user,
+              "gui_profile_uid": gui_uid,
+              "gui_profile_auth": gui_auth,
+              "gui_profile_password": "GUI_PASSWORD repo secret (see owner)",
               "macos_version": macos_ver.strip(),
               "cpu_chip": cpu_chip.strip(),
               "csrf_preflight": csrf,
@@ -370,6 +428,7 @@ jobs:
             echo "| Tailscale FQDN | \`$TS_FQDN\` |"
             echo "| Sunshine Web UI | https://${TS_IP}:47990 |"
             echo "| Username | \`$SUN_USER\` |"
+            echo "| Second admin profile | \`$GUI_USER\` (uid $GUI_UID, auth $GUI_AUTH), password = \`GUI_PASSWORD\` repo secret |"
             echo "| Display | StreamDisplay CG id $STREAM_CG_ID, $ACTIVE_RES (target 1200x720@60) |"
             echo "| CSRF preflight | \`$CSRF_STATUS\` |"
             echo "| Screen capture | \`$CAPTURE_STATUS\` |"
@@ -409,6 +468,7 @@ jobs:
           echo "Sunshine Web UI:   https://${TS_IP}:47990"
           echo "Username:          $SUN_USER"
           echo "Password:          (the SUNSHINE_PASSWORD repo secret)"
+          echo "Second admin user: gui (password = the GUI_PASSWORD repo secret)"
           echo "Moonlight:         add host $TS_IP, then approve the PIN in the Web UI"
           echo "Session ends at job timeout (180 min) - cancel this run when done"
           echo "=========================================================="
