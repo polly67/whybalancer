@@ -1,9 +1,7 @@
 name: switch-probe
 
-# Manual probe: create the second admin profile (gui) with the runner
-# password, enable auto-login for it, then run a detached root helper that
-# logs out vagrant's GUI session, restarts loginwindow to trigger auto-login
-# and verifies the console switches to gui while the Actions job survives.
+# Manual probe: create admin user gui, configure auto-login, and use a
+# system LaunchDaemon to survive logout while loginwindow switches sessions.
 on:
   workflow_dispatch:
 
@@ -18,7 +16,7 @@ jobs:
     steps:
       - name: Pre-switch diagnostics
         run: |
-          set -uo pipefail
+          set -euo pipefail
           echo "whoami: $(whoami) uid=$(id -u)"
           echo "console user: $(stat -f%Su /dev/console)"
           echo "launchctl managername: $(launchctl managername 2>/dev/null || true)"
@@ -28,12 +26,13 @@ jobs:
       - name: Create gui user with runner password
         env:
           GUI_USER: gui
-          GUI_PASS: ${{ secrets.SUNSHINE_PASSWORD }}
+          GUI_PASS: ${{ secrets.GUI_PASSWORD }}
         run: |
-          set -uo pipefail
-          if [ -z "${GUI_PASS:-}" ]; then echo "ERROR: SUNSHINE_PASSWORD not set" >&2; exit 1; fi
+          set -euo pipefail
+          if [ -z "${GUI_PASS:-}" ]; then echo "ERROR: GUI_PASSWORD not set" >&2; exit 1; fi
           if dscl . -read /Users/"$GUI_USER" >/dev/null 2>&1; then
-            sudo dscl . -delete /Users/"$GUI_USER" || true
+            echo "ERROR: account $GUI_USER already exists on this runner" >&2
+            exit 1
           fi
           NEWUID=$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2>=501{print $2}' | sort -n | tail -n1)
           NEWUID=$((NEWUID+1))
@@ -56,20 +55,20 @@ jobs:
       - name: Configure auto-login for gui
         env:
           GUI_USER: gui
-          GUI_PASS: ${{ secrets.SUNSHINE_PASSWORD }}
+          GUI_PASS: ${{ secrets.GUI_PASSWORD }}
         run: |
-          set -uo pipefail
-          python3 - "$GUI_PASS" > /tmp/kcpassword.bin <<'PY'
+          set -euo pipefail
+          printf '%s' "$GUI_PASS" | python3 -c '
           import sys
-          pw = sys.argv[1].encode()
+          pw = sys.stdin.buffer.read()
           key = bytes([0x7D,0x89,0x52,0x23,0xD2,0xBC,0xDD,0xEA,0xA3,0xB9,0x1F])
           out = bytes(pw[i] ^ key[i % len(key)] for i in range(len(pw)))
           pad = (-len(out)) % 12
           if pad == 0:
               pad = 12
-          out += b'\x00' * pad
+          out += b"\x00" * pad
           sys.stdout.buffer.write(out)
-          PY
+          ' > /tmp/kcpassword.bin
           sudo cp /tmp/kcpassword.bin /etc/kcpassword
           sudo chown root:wheel /etc/kcpassword
           sudo chmod 600 /etc/kcpassword
@@ -80,50 +79,72 @@ jobs:
           echo "autoLoginUser=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null || true)"
           ls -la /etc/kcpassword
 
-      - name: Launch root switch helper and wait
+      - name: Switch console using a system LaunchDaemon
         run: |
-          set -uo pipefail
-          cat > /tmp/switch_helper.sh <<'HELPER'
+          set -euo pipefail
+          HELPER=/tmp/switch_helper.sh
+          PLIST=/Library/LaunchDaemons/com.switchprobe.helper.plist
+          LOG=/tmp/switch_helper.log
+          cat > "$HELPER" <<'HELPER_EOF'
           #!/bin/bash
           exec > /tmp/switch_helper.log 2>&1
+          set +e
           echo "helper start console=$(stat -f%Su /dev/console) uid=$(id -u)"
           GUI_USER=gui
           GUI_UID=$(dscl . -read /Users/"$GUI_USER" UniqueID | awk '{print $2}')
           echo "GUI_UID=$GUI_UID"
+          CONSOLE_USER=$(stat -f%Su /dev/console)
+          CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null)
+          echo "logging out console user=$CONSOLE_USER uid=$CONSOLE_UID"
+          if [ -n "$CONSOLE_UID" ] && [ "$CONSOLE_UID" != "$GUI_UID" ]; then
+            launchctl bootout "gui/$CONSOLE_UID" 2>&1 || echo "bootout rc=$?"
+          fi
           sleep 3
-          launchctl bootout gui/501 2>&1 || echo "bootout rc=$?"
-          sleep 5
-          echo "after bootout console=$(stat -f%Su /dev/console)"
           killall loginwindow 2>&1 || echo "killall loginwindow rc=$?"
-          for i in $(seq 1 60); do
+          for i in $(seq 1 90); do
             cu=$(stat -f%Su /dev/console 2>/dev/null || echo unknown)
             echo "wait $i console=$cu"
             if [ "$cu" = "$GUI_USER" ]; then break; fi
-            sleep 2
+            sleep 1
           done
           echo "final console=$(stat -f%Su /dev/console)"
-          echo "--- launchctl print gui/$GUI_UID ---"
-          launchctl print gui/"$GUI_UID" 2>&1 | head -8 || true
-          echo "--- asuser id ---"
-          launchctl asuser "$GUI_UID" sudo -u "$GUI_USER" id 2>&1; echo "asuser id rc=$?"
-          echo "--- screencapture as gui ---"
-          launchctl asuser "$GUI_UID" sudo -u "$GUI_USER" /usr/sbin/screencapture -x /tmp/gui-screen.png 2>&1; echo "screencapture rc=$?"
-          ls -la /tmp/gui-screen.png 2>&1 || true
-          echo "--- osascript as gui ---"
-          launchctl asuser "$GUI_UID" sudo -u "$GUI_USER" osascript -e 'tell application "Finder" to get name of startup disk' 2>&1; echo "osascript rc=$?"
-          echo "--- processes owned by gui ---"
-          ps -axo pid,user,command | awk '$2=="gui"' | head -12
+          if [ "$(stat -f%Su /dev/console)" = "$GUI_USER" ]; then
+            launchctl asuser "$GUI_UID" sudo -u "$GUI_USER" /usr/sbin/screencapture -x /tmp/gui-screen.png 2>&1
+            echo "screencapture rc=$?"
+            echo "SWITCH_RESULT=success"
+          else
+            echo "SWITCH_RESULT=failure"
+          fi
           echo "HELPER_DONE"
-          HELPER
-          chmod 755 /tmp/switch_helper.sh
-          rm -f /tmp/switch_helper.log
-          sudo launchctl submit -l com.switchprobe.helper -- /bin/bash /tmp/switch_helper.sh 2>&1 || { sudo nohup /bin/bash /tmp/switch_helper.sh >/dev/null 2>&1 </dev/null & echo "fallback nohup pid=$!"; }
-          for i in $(seq 1 75); do
-            if [ -f /tmp/switch_helper.log ] && grep -q HELPER_DONE /tmp/switch_helper.log 2>/dev/null; then break; fi
-            sleep 2
+          HELPER_EOF
+          chmod 700 "$HELPER"
+          sudo chown root:wheel "$HELPER"
+          sudo rm -f "$LOG" "$PLIST"
+          sudo tee "$PLIST" >/dev/null <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>Label</key><string>com.switchprobe.helper</string>
+            <key>ProgramArguments</key><array><string>/bin/bash</string><string>$HELPER</string></array>
+            <key>RunAtLoad</key><true/>
+            <key>StandardOutPath</key><string>$LOG</string>
+            <key>StandardErrorPath</key><string>$LOG</string>
+          </dict></plist>
+          EOF
+          sudo chown root:wheel "$PLIST"
+          sudo chmod 644 "$PLIST"
+          sudo launchctl bootstrap system "$PLIST"
+          for i in $(seq 1 150); do
+            if [ -f "$LOG" ] && grep -q HELPER_DONE "$LOG"; then break; fi
+            sleep 1
           done
           echo "=== helper log ==="
-          cat /tmp/switch_helper.log 2>&1 || true
+          sudo cat "$LOG" 2>&1 || true
+          if ! sudo grep -q 'SWITCH_RESULT=success' "$LOG"; then
+            exit 1
+          fi
+          sudo launchctl bootout system/com.switchprobe.helper 2>/dev/null || true
+          sudo rm -f "$PLIST" "$HELPER"
 
       - name: Post-switch checks from job shell
         run: |
