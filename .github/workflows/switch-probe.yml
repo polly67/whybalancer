@@ -1,7 +1,7 @@
 name: switch-probe
 
-# Manual probe: create admin user gui, configure auto-login, and request a
-# native Fast User Switch while preserving the Actions runner session.
+# Manual probe: create admin user gui, configure auto-login, and capture
+# loginwindow diagnostics while attempting the session handoff.
 on:
   workflow_dispatch:
 
@@ -79,26 +79,60 @@ jobs:
           echo "autoLoginUser=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null || true)"
           ls -la /etc/kcpassword
 
-      - name: Switch console to gui with Fast User Switching
+      - name: Restart loginwindow and collect auto-login diagnostics
         run: |
           set -euo pipefail
           GUI_UID=$(cat /tmp/gui_uid.txt)
-          CGSESSION="/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
-          test -x "$CGSESSION"
-          echo "before: console=$(stat -f%Su /dev/console), runner_uid=$(id -u), gui_uid=$GUI_UID"
-          "$CGSESSION" -switchToUserID "$GUI_UID" || echo "CGSession rc=$?"
+          HELPER=/tmp/switch_helper.sh
+          LOG=/tmp/loginwindow-probe.log
+          PLIST=/Library/LaunchDaemons/com.loginwindow.probe.plist
+          cat > "$HELPER" <<'HELPER_EOF'
+          #!/bin/bash
+          exec > /tmp/loginwindow-probe.log 2>&1
+          set +e
+          GUI_UID=$(dscl . -read /Users/gui UniqueID | awk '{print $2}')
+          CONSOLE_USER=$(stat -f%Su /dev/console)
+          CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null)
+          echo "helper_uid=$(id -u) console=$CONSOLE_USER console_uid=$CONSOLE_UID gui_uid=$GUI_UID"
+          echo "autoLoginUser=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>&1)"
+          echo "kcpassword=$(stat -f '%Sp %Su:%Sg %z bytes' /etc/kcpassword 2>&1)"
+          if [ -n "$CONSOLE_UID" ] && [ "$CONSOLE_UID" != "$GUI_UID" ]; then
+            launchctl bootout "gui/$CONSOLE_UID" 2>&1
+            echo "bootout_rc=$?"
+          fi
+          sleep 3
+          killall loginwindow 2>&1
+          echo "killall_rc=$?"
+          sleep 30
+          echo "console_after=$(stat -f%Su /dev/console)"
+          echo "autoLoginUser_after=$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>&1)"
+          log show --last 3m --style compact --predicate 'process == "loginwindow" OR process == "authd" OR process == "SecurityAgent"' 2>/dev/null | grep -iE 'auto.?login|loginwindow|auth|fail|denied|error' | tail -60
+          echo "DIAGNOSTICS_DONE"
+          HELPER_EOF
+          chmod 700 "$HELPER"
+          sudo chown root:wheel "$HELPER"
+          sudo rm -f "$LOG" "$PLIST"
+          sudo tee "$PLIST" >/dev/null <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>Label</key><string>com.loginwindow.probe</string>
+            <key>ProgramArguments</key><array><string>/bin/bash</string><string>$HELPER</string></array>
+            <key>RunAtLoad</key><true/>
+          </dict></plist>
+          EOF
+          sudo chown root:wheel "$PLIST"
+          sudo chmod 644 "$PLIST"
+          sudo launchctl bootstrap system "$PLIST"
           for i in $(seq 1 90); do
-            CONSOLE_USER=$(stat -f%Su /dev/console 2>/dev/null || echo unknown)
-            echo "wait $i console=$CONSOLE_USER"
-            if [ "$CONSOLE_USER" = gui ]; then break; fi
+            if [ -f "$LOG" ] && grep -q DIAGNOSTICS_DONE "$LOG"; then break; fi
             sleep 1
           done
-          echo "after: console=$(stat -f%Su /dev/console)"
-          if [ "$(stat -f%Su /dev/console)" != gui ]; then
-            echo "ERROR: Fast User Switching did not activate gui" >&2
+          cat "$LOG" 2>&1 || true
+          if ! grep -q DIAGNOSTICS_DONE "$LOG"; then
+            echo "ERROR: system diagnostic helper did not complete" >&2
             exit 1
           fi
-          echo "SWITCH_RESULT=success"
 
       - name: Post-switch checks from job shell
         run: |
