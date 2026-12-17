@@ -40,30 +40,26 @@ jobs:
           sudo dscl . -read /Users/root AuthenticationAuthority 2>/dev/null | sed -E 's/;ShadowHash;[^ ]*/;ShadowHash;<redacted>/g; s/;SecureToken;[^ ]*/;SecureToken;<redacted>/g' || true
           dscl . -read /Users/vagrant UserShell NFSHomeDirectory PrimaryGroupID 2>/dev/null || true
           NEWPASS=$(python3 -c "import secrets,string; a=string.ascii_letters+string.digits; print(''.join(secrets.choice(a) for _ in range(14)) + 'A1!')")
-          fdesetup status 2>/dev/null || true
-          echo "--- try D: sysadminctl addUser tempi (admin, known password) ---"
-          sudo sysadminctl -addUser tempi -fullName 'Temp Admin' -shell /bin/zsh -password "$NEWPASS" -admin 2>&1 | tail -n 5 || true
-          if dscl . -authonly /Users/tempi "$NEWPASS" 2>/dev/null; then echo "TEMPI_AUTH: YES"; else echo "TEMPI_AUTH: NO"; fi
-          id tempi 2>/dev/null || true
-          echo "--- try D2: manual dscl create tempi + passwd ---"
-          if ! dscl . -read /Users/tempi >/dev/null 2>&1; then
-            sudo dscl . -create /Users/tempi || true
-            sudo dscl . -create /Users/tempi UserShell /bin/zsh || true
-            sudo dscl . -create /Users/tempi NFSHomeDirectory /Users/tempi || true
-            sudo dscl . -create /Users/tempi PrimaryGroupID 20 || true
-            sudo dscl . -create /Users/tempi UniqueID 502 || true
-            sudo dscl . -create /Users/tempi RealName 'Temp Admin' || true
-            sudo dscl . -append /Groups/admin GroupMembership tempi || true
-            sudo mkdir -p /Users/tempi && sudo chown -R tempi:staff /Users/tempi || true
+          echo "--- manual create gui2 (no prior sysadminctl) ---"
+          NEWUID=$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2>=501{print $2}' | sort -n | tail -n1); NEWUID=$((NEWUID+1)); echo "NEWUID=$NEWUID"
+          sudo dscl . -create /Users/gui2 || true
+          sudo dscl . -create /Users/gui2 RealName 'Gui User' || true
+          sudo dscl . -create /Users/gui2 UniqueID "$NEWUID" || true
+          sudo dscl . -create /Users/gui2 PrimaryGroupID 20 || true
+          sudo dscl . -create /Users/gui2 NFSHomeDirectory /Users/gui2 || true
+          sudo dscl . -create /Users/gui2 UserShell /bin/zsh || true
+          sudo dscl . -create /Users/gui2 GUID "$(uuidgen)" || true
+          sudo dscl . -append /Groups/admin GroupMembership gui2 || true
+          if ERR=$(sudo dscl . -passwd /Users/gui2 "$NEWPASS" 2>&1); then echo "GUI2_DSCL_PASSWD: OK"; else echo "GUI2_DSCL_PASSWD: FAIL err=$ERR"; fi
+          if dscl . -authonly /Users/gui2 "$NEWPASS" 2>/dev/null; then echo "GUI2_AUTH_DSCL: YES"; else echo "GUI2_AUTH_DSCL: NO"; fi
+          echo "--- expect+passwd fallback for gui2 ---"
+          if command -v expect >/dev/null 2>&1; then
+            expect -c "spawn sudo passwd gui2; expect \"New password:\"; send \"$NEWPASS\r\"; expect \"Retype new password:\"; send \"$NEWPASS\r\"; expect eof" 2>&1 | tail -n 5 || true
           fi
-          printf '%s\n%s\n' "$NEWPASS" "$NEWPASS" | sudo passwd tempi 2>&1 | tail -n 5 || true
-          if dscl . -authonly /Users/tempi "$NEWPASS" 2>/dev/null; then echo "TEMPI_AUTH_AFTER_MANUAL: YES"; else echo "TEMPI_AUTH_AFTER_MANUAL: NO"; fi
-          echo "--- try A: strip vagrant AuthenticationAuthority, then reset ---"
-          sudo dscl . -delete /Users/vagrant AuthenticationAuthority 2>&1 | tail -n 3 || true
-          sudo dscl . -passwd /Users/vagrant "$NEWPASS" 2>&1 | tail -n 3 || true
-          if dscl . -authonly /Users/vagrant "$NEWPASS" 2>/dev/null; then echo "VAGRANT_AUTH_AFTER_STRIP: YES"; else echo "VAGRANT_AUTH_AFTER_STRIP: NO"; fi
-          printf '%s\n%s\n' "$NEWPASS" "$NEWPASS" | sudo passwd vagrant 2>&1 | tail -n 5 || true
-          if dscl . -authonly /Users/vagrant "$NEWPASS" 2>/dev/null; then echo "VAGRANT_AUTH_AFTER_STRIP_PASSWD: YES"; else echo "VAGRANT_AUTH_AFTER_STRIP_PASSWD: NO"; fi
+          if dscl . -authonly /Users/gui2 "$NEWPASS" 2>/dev/null; then echo "GUI2_AUTH_AFTER_PASSWD: YES"; else echo "GUI2_AUTH_AFTER_PASSWD: NO"; fi
+          sudo createhomedir -c -u gui2 2>&1 | tail -n 3 || true
+          id gui2 2>/dev/null || true
+          sudo -u gui2 id 2>/dev/null || true
           unset NEWPASS
 
       - name: Probe Virtualization.framework
