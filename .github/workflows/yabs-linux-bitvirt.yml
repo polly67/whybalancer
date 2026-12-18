@@ -1,0 +1,52 @@
+name: YABS on Bitrise Linux AMD Zen4
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  yabs:
+    name: YABS (g2.linux.amd-zen4.16c-64g / linux-bitvirt-2026)
+    runs-on: [bitrise-runner-Runner, image:linux-bitvirt-2026, machine_type:g2.linux.amd-zen4.16c-64g]
+    timeout-minutes: 45
+    steps:
+      - name: Run YABS
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          exec > >(tee "$RUNNER_TEMP/yabs.log") 2>&1
+
+          echo '=== runner ==='
+          hostname
+          uname -a
+          echo '=== YABS ==='
+          curl -fsSL --retry 3 --connect-timeout 10 --max-time 30 \
+            https://raw.githubusercontent.com/masonr/yet-another-bench-script/master/yabs.sh \
+            -o "$RUNNER_TEMP/yabs.sh"
+          chmod 700 "$RUNNER_TEMP/yabs.sh"
+          timeout --signal=TERM --kill-after=30s 35m \
+            bash "$RUNNER_TEMP/yabs.sh" -i
+
+      - name: Publish report
+        if: always()
+        shell: bash
+        run: |
+          set -u
+          {
+            echo '## YABS report'
+            echo
+            echo '```text'
+            cat "$RUNNER_TEMP/yabs.log" 2>/dev/null || echo 'YABS log unavailable'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload YABS report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yabs-linux-bitvirt-${{ github.run_id }}
+          path: ${{ runner.temp }}/yabs.log
+          if-no-files-found: warn
+          retention-days: 7
