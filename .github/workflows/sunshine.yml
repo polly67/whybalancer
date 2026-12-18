@@ -16,7 +16,7 @@ jobs:
   sunshine:
     name: Sunshine + Tailscale (Bitrise M6)
     runs-on: bitrise-runner-Runner
-    timeout-minutes: 180
+    timeout-minutes: 360
     steps:
       # 1. Install display tools first (needed to create the display)
       - name: Install BetterDisplay & displayplacer
@@ -446,7 +446,7 @@ jobs:
           path: /tmp/conn-info/
           retention-days: 1
 
-      # 8. Keep Sunshine alive until the job timeout (180 min) or manual
+      # 8. Keep Sunshine alive until the job timeout (360 min) or manual
       #    cancel. Cancel this run in the GitHub UI when done streaming.
       - name: Start Sunshine & keep session alive
         env:
@@ -470,7 +470,7 @@ jobs:
           echo "Password:          (the SUNSHINE_PASSWORD repo secret)"
           echo "Second admin user: gui (password = the GUI_PASSWORD repo secret)"
           echo "Moonlight:         add host $TS_IP, then approve the PIN in the Web UI"
-          echo "Session ends at job timeout (180 min) - cancel this run when done"
+          echo "Session ends at job timeout (360 min) - cancel this run when done"
           echo "=========================================================="
 
           while true; do
