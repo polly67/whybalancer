@@ -15,7 +15,7 @@ permissions:
 jobs:
   sunshine:
     name: Sunshine Sequoia (osx-sequoia-26 / g2.mac.m6.12c-28g)
-    runs-on: [bitrise-runner-Runner, image:osx-sequoia-26, machine_type:g2.mac.m6.12c-28g]
+    runs-on: [bitrise-runner-seqouia, image:osx-sequoia-16, machine_type:g2.mac.m6.12c-28g]
     timeout-minutes: 840
     steps:
       # 1. Install display tools first (needed to create the display)
