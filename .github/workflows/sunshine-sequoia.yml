@@ -125,8 +125,11 @@ jobs:
           displayplacer list || true
 
       # 3. Install Sunshine (after the display exists)
+      #    Sequoia image ships an older Homebrew whose DSL can't parse the
+      #    sunshine tap (undefined method 'manifest_sha256'); update first.
       - name: Install Sunshine
         run: |
+          brew update
           export HOMEBREW_NO_AUTO_UPDATE=1
           brew install lizardbyte/homebrew/sunshine
           command -v sunshine || true
