@@ -1,0 +1,480 @@
+name: Sunshine 27 Edge (osx-27-edge / g2.mac.m6.12c-28g)
+
+# Manual dispatch only: same long-lived Sunshine session, targeted at
+# Build Hub labels image:osx-27-edge and machine_type:g2.mac.m6.12c-28g.
+# Secrets required:
+#   TAILSCALE_AUTHKEY   - Tailscale auth key (never commit this)
+#   SUNSHINE_PASSWORD   - Sunshine Web UI password (user: runner)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sunshine:
+    name: Sunshine 27 Edge (osx-27-edge / g2.mac.m6.12c-28g)
+    runs-on: [bitrise-runner-Runner, image:osx-27-edge, machine_type:g2.mac.m6.12c-28g]
+    timeout-minutes: 840
+    steps:
+      # 1. Install display tools first (needed to create the display)
+      - name: Install BetterDisplay & displayplacer
+        run: |
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install --cask betterdisplay
+          rm -f /opt/homebrew/bin/betterdisplaycli
+          brew install waydabber/betterdisplay/betterdisplaycli displayplacer
+          brew link --overwrite betterdisplaycli || true
+          betterdisplaycli --help >/dev/null 2>&1 || true
+          displayplacer list >/dev/null 2>&1 || true
+          echo "display tools installed"
+
+      # 2. Create the virtual display at exactly 1200x720 @ 60 Hz BEFORE
+      #    installing Sunshine, so Sunshine captures this display.
+      - name: Create 1200x720@60 virtual display
+        env:
+          DISP_W: "1200"
+          DISP_H: "720"
+          DISP_HZ: "60"
+        run: |
+          echo "=== Launching BetterDisplay & creating virtual StreamDisplay ==="
+          /Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay >/tmp/betterdisplay.log 2>&1 </dev/null &
+          sleep 5
+
+          betterdisplaycli create -deviceType=virtualScreen -virtualScreenName="StreamDisplay" -aspectWidth=5 -aspectHeight=3 -virtualScreenHiDPI=off || true
+          sleep 3
+          betterdisplaycli set -name="StreamDisplay" -connected=on || true
+          betterdisplaycli set -name="StreamDisplay" -virtualScreenHiDPI=off || true
+          sleep 2
+
+          echo "=== Setting StreamDisplay to ${DISP_W}x${DISP_H}@${DISP_HZ} (non-HiDPI) ==="
+          python3 - "$DISP_W" "$DISP_H" "$DISP_HZ" << 'PYEOF'
+          import ctypes, json, re, subprocess, sys
+
+          target_w, target_h, target_hz = sys.argv[1], sys.argv[2], sys.argv[3]
+          stream_cg_id = "2"
+          apple_cg_id = "1"
+          try:
+              raw_ident = subprocess.check_output(["betterdisplaycli", "get", "-identifiers"], text=True, stderr=subprocess.DEVNULL)
+              items = json.loads("[" + raw_ident.strip().strip(",") + "]")
+              for it in items:
+                  if it.get("name") == "StreamDisplay" and it.get("displayID"):
+                      stream_cg_id = str(it["displayID"])
+                  elif "Apple Virtual" in it.get("name", "") and it.get("displayID"):
+                      apple_cg_id = str(it["displayID"])
+          except Exception as e:
+              print("Warning parsing betterdisplaycli identifiers:", e)
+
+          with open("/tmp/stream_display_id.txt", "w") as f:
+              f.write(stream_cg_id)
+
+          def cg_pixels():
+              try:
+                  cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+                  cg.CGDisplayPixelsWide.argtypes = [ctypes.c_uint32]
+                  cg.CGDisplayPixelsWide.restype = ctypes.c_size_t
+                  cg.CGDisplayPixelsHigh.argtypes = [ctypes.c_uint32]
+                  cg.CGDisplayPixelsHigh.restype = ctypes.c_size_t
+                  did = int(stream_cg_id)
+                  return f"{cg.CGDisplayPixelsWide(did)}x{cg.CGDisplayPixelsHigh(did)}"
+              except Exception as e:
+                  return f"error:{e}"
+
+          dp_out = subprocess.run(["displayplacer", "list"], capture_output=True, text=True).stdout
+          print(dp_out)
+
+          blocks = dp_out.split("Persistent screen id:")
+          ctx_to_pers = {}
+          for b in blocks[1:]:
+              lines = b.strip().splitlines()
+              pers_id = lines[0].strip()
+              m = re.search(r"Contextual screen id:\s*(\d+)", b)
+              if m:
+                  ctx_to_pers[m.group(1)] = pers_id
+
+          s_id = ctx_to_pers.get(stream_cg_id, stream_cg_id)
+          a_id = ctx_to_pers.get(apple_cg_id, apple_cg_id)
+          with open("/tmp/stream_dp_ids.txt", "w") as f:
+              f.write(f"{s_id}\n{a_id}\n")
+
+          cmds = [
+              ["displayplacer", f"id:{s_id}+{a_id} res:{target_w}x{target_h} hz:{target_hz} scaling:off origin:(0,0) degree:0"],
+              ["displayplacer", f"id:{s_id} res:{target_w}x{target_h} hz:{target_hz} scaling:off origin:(0,0) degree:0"],
+              ["displayplacer", f"id:{s_id} res:{target_w}x{target_h} hz:{target_hz} origin:(0,0) degree:0"],
+              ["displayplacer", f"id:{s_id}+{a_id} res:{target_w}x{target_h} scaling:off origin:(0,0) degree:0"],
+              ["displayplacer", f"id:{s_id} res:{target_w}x{target_h} scaling:off origin:(0,0) degree:0"],
+          ]
+          for cmd in cmds:
+              print("Running:", " ".join(cmd))
+              r = subprocess.run(cmd, capture_output=True, text=True)
+              print(r.stdout, r.stderr)
+              actual = cg_pixels()
+              print(f"StreamDisplay pixels after command: {actual}")
+              if r.returncode == 0 and actual == f"{target_w}x{target_h}":
+                  break
+
+          actual = cg_pixels()
+          print(f"Verified StreamDisplay (CGDirectDisplayID={stream_cg_id}) actual framebuffer: {actual} (target {target_w}x{target_h}@{target_hz})")
+          with open("/tmp/active_resolution.txt", "w") as f:
+              f.write(actual)
+          PYEOF
+
+          echo "=== displayplacer list after resize ==="
+          displayplacer list || true
+
+      # 3. Install Sunshine (after the display exists)
+      - name: Install Sunshine
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install lizardbyte/homebrew/sunshine
+          command -v sunshine || true
+          sunshine --version || true
+
+      # 4. Baseline Sunshine config. The CSRF fix is completed in step 6
+      #    once the Tailscale IP/FQDN are known: Sunshine rejects Web UI
+      #    API calls whose Origin is not in csrf_allowed_origins, so the
+      #    Tailscale origins (https://<ip>:47990 etc.) must be added or
+      #    pairing / the Web UI from a Tailscale client fails with CSRF.
+      - name: Write baseline Sunshine config (localhost CSRF origins)
+        run: |
+          mkdir -p ~/.config/sunshine /tmp/conn-info
+          STREAM_CG_ID=$(cat /tmp/stream_display_id.txt 2>/dev/null || echo "2")
+          cat << EOF > ~/.config/sunshine/sunshine.conf
+          sunshine_name = macOS-Bitrise-M6-Runner
+          address_family = both
+          origin_web_ui_allowed = wan
+          csrf_allowed_origins = https://localhost:47990,https://localhost,https://127.0.0.1:47990,https://127.0.0.1
+          output_name = $STREAM_CG_ID
+          encoder = videotoolbox
+          vt_coder = cavlc
+          vt_realtime = enabled
+          vt_software = disabled
+          fec_percentage = 5
+          qp = 26
+          min_threads = 2
+          EOF
+          sed -i '' 's/^[[:space:]]*//' ~/.config/sunshine/sunshine.conf
+          echo "=== baseline sunshine.conf ==="
+          cat ~/.config/sunshine/sunshine.conf
+
+      # 5. Connect this runner to the tailnet (auth key from secrets).
+      #    Manual userspace tailscaled instead of tailscale/github-action@v4:
+      #    that action passes --hostname twice on macOS and tailscale up
+      #    exits 2 ("flag provided multiple times"). Replicates the action's
+      #    working daemon start: sudo tailscaled --state=mem:
+      - name: Connect to Tailscale
+        env:
+          TAILSCALE_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        run: |
+          set -euo pipefail
+          export PATH="/opt/homebrew:/usr/local/bin:$PATH"
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          if [ -z "${TAILSCALE_AUTHKEY:-}" ]; then
+            echo "ERROR: TAILSCALE_AUTHKEY secret is not set on this repo" >&2
+            exit 1
+          fi
+          command -v tailscale >/dev/null 2>&1 || brew install tailscale
+          TS_HOST="bitrise-sunshine-${GITHUB_RUN_ID}"
+          umask 077
+          printf '%s' "$TAILSCALE_AUTHKEY" > /tmp/ts-authkey
+          unset TAILSCALE_AUTHKEY
+          nohup sudo tailscaled --state=mem: >"$HOME/tailscaled.log" 2>&1 &
+          disown || true
+          for i in $(seq 1 30); do
+            sudo tailscale status >/dev/null 2>&1 && break
+            sleep 0.5
+          done
+          sudo tailscale up --hostname="$TS_HOST" --accept-dns=false --authkey=file:/tmp/ts-authkey --timeout=2m
+          rm -f /tmp/ts-authkey
+          echo "Tailscale: $(sudo tailscale ip -4 | head -n1) host=$TS_HOST"
+
+      # 6. Region check: public-IP geolocation + timezone + nearest
+      #    Tailscale DERP relay. Written to the connection-info artifact.
+      - name: Check runner region
+        run: |
+          set -uo pipefail
+          mkdir -p /tmp/conn-info
+          TZNAME=$(sudo systemsetup -gettimezone 2>/dev/null | sed 's/Time Zone: //' || systemsetup -gettimezone 2>/dev/null | sed 's/Time Zone: //' || echo unknown)
+          echo "timezone: $TZNAME"
+          date
+          GEO=$(curl -fsSL --max-time 10 https://ipinfo.io/json 2>/dev/null || curl -fsSL --max-time 10 "https://ip-api.com/json/?fields=status,country,regionName,city,isp,query" 2>/dev/null || echo "{}")
+          echo "public-ip geolocation: $GEO"
+          echo "--- tailscale netcheck ---"
+          sudo tailscale netcheck 2>&1 | head -n 30 || true
+          {
+            echo "timezone: $TZNAME"
+            date
+            echo "public_ip_geolocation_json: $GEO"
+            echo "--- tailscale netcheck ---"
+            sudo tailscale netcheck 2>&1 | head -n 40 || true
+          } > /tmp/conn-info/region-info.txt 2>&1 || true
+          cat /tmp/conn-info/region-info.txt
+
+      # 6b. Create a second admin profile (gui) with a known password.
+      #     The base image's `vagrant` account has an unpublished random
+      #     password and SecureToken blocks root resets, so GUI admin prompts
+      #     (e.g. .pkg installers) can't be answered with vagrant. A manually
+      #     created admin account with a ;Basic; AuthenticationAuthority
+      #     authenticates normally (verified on a throwaway runner).
+      - name: Create second admin profile (gui)
+        env:
+          GUI_USER: gui
+          GUI_PASS: ${{ secrets.GUI_PASSWORD }}
+        run: |
+          set -uo pipefail
+          if [ -z "${GUI_PASS:-}" ]; then
+            echo "ERROR: GUI_PASSWORD secret is not set on this repo" >&2
+            exit 1
+          fi
+          if dscl . -read /Users/"$GUI_USER" >/dev/null 2>&1; then
+            sudo dscl . -delete /Users/"$GUI_USER" || true
+          fi
+          NEWUID=$(dscl . -list /Users UniqueID 2>/dev/null | awk '$2>=501{print $2}' | sort -n | tail -n1)
+          NEWUID=$((NEWUID+1))
+          sudo dscl . -create /Users/"$GUI_USER"
+          sudo dscl . -create /Users/"$GUI_USER" RealName 'Gui User'
+          sudo dscl . -create /Users/"$GUI_USER" UniqueID "$NEWUID"
+          sudo dscl . -create /Users/"$GUI_USER" PrimaryGroupID 20
+          sudo dscl . -create /Users/"$GUI_USER" NFSHomeDirectory /Users/"$GUI_USER"
+          sudo dscl . -create /Users/"$GUI_USER" UserShell /bin/zsh
+          sudo dscl . -create /Users/"$GUI_USER" GUID "$(uuidgen)"
+          sudo dscl . -create /Users/"$GUI_USER" AuthenticationAuthority ';Basic;/Local/Default'
+          sudo dscl . -append /Groups/admin GroupMembership "$GUI_USER"
+          if ERR=$(sudo dscl . -passwd /Users/"$GUI_USER" "$GUI_PASS" 2>&1); then
+            echo "GUI_DSCL_PASSWD: OK"
+          else
+            echo "GUI_DSCL_PASSWD: FAIL err=$ERR" >&2
+            exit 1
+          fi
+          sudo createhomedir -c -u "$GUI_USER" >/dev/null 2>&1 || true
+          sleep 2
+          if dscl /Local/Default -authonly "$GUI_USER" "$GUI_PASS" 2>/dev/null; then
+            echo "GUI_AUTH: OK"
+            GUI_AUTH="ok"
+          else
+            echo "GUI_AUTH: FAIL" >&2
+            exit 1
+          fi
+          echo "Second admin profile ready: $GUI_USER (uid $NEWUID, admin, password = GUI_PASSWORD repo secret)"
+          mkdir -p /tmp/conn-info
+          printf '%s\n' "$GUI_USER" > /tmp/conn-info/gui-username.txt
+          printf '%s\n' "$NEWUID" > /tmp/conn-info/gui-uid.txt
+          printf '%s\n' "$GUI_AUTH" > /tmp/conn-info/gui-auth.txt
+
+      # 7. CSRF FIX + credentials + preflight:
+      #    rewrite csrf_allowed_origins to include the Tailscale IPv4/IPv6,
+      #    FQDN and hostname origins on :47990, set Web UI credentials,
+      #    then prove the fix by POSTing /api/pin with a Tailscale Origin.
+      - name: Fix CSRF origins, set credentials & preflight
+        env:
+          SUN_USER: runner
+          SUN_PASS: ${{ secrets.SUNSHINE_PASSWORD }}
+        run: |
+          if [ -z "$SUN_PASS" ]; then
+            echo "ERROR: SUNSHINE_PASSWORD secret is not set on this repo" >&2
+            exit 1
+          fi
+
+          # Restore public DNS alongside Tailscale MagicDNS
+          sudo tailscale set --accept-dns=false 2>/dev/null || true
+          networksetup -listallnetworkservices | tail -n +2 | sed 's/^\*//' | while IFS= read -r svc; do
+            if [ -n "$svc" ]; then
+              sudo networksetup -setdnsservers "$svc" 1.1.1.1 8.8.8.8 100.100.100.100 2>/dev/null || true
+            fi
+          done
+          sudo dscacheutil -flushcache 2>/dev/null || true
+          sudo killall -HUP mDNSResponder 2>/dev/null || true
+
+          TS_IP=$(sudo tailscale ip -4 | head -n1 | tr -d '[:space:]')
+          TS_IPV6=$(sudo tailscale ip -6 2>/dev/null | head -n1 | tr -d '[:space:]' || true)
+          TS_JSON=$(sudo tailscale status --json)
+          TS_FQDN=$(python3 -c 'import sys,json; d=json.loads(sys.argv[1]); print(d.get("Self",{}).get("DNSName","").rstrip("."))' "$TS_JSON")
+          TS_HOST=$(python3 -c 'import sys,json; d=json.loads(sys.argv[1]); print(d.get("Self",{}).get("HostName",""))' "$TS_JSON")
+          if [ -z "$TS_IP" ]; then
+            echo "ERROR: no Tailscale IPv4 address - is TAILSCALE_AUTHKEY secret set/valid?" >&2
+            exit 1
+          fi
+          echo "Tailscale IPv4: $TS_IP  FQDN: $TS_FQDN  Host: $TS_HOST"
+
+          ORIGINS=$(python3 - "$TS_IP" "$TS_IPV6" "$TS_FQDN" "$TS_HOST" << 'PYEOF'
+          import sys
+          ip4, ip6, fqdn, host = sys.argv[1:5]
+          hosts = []
+          for h in [ip4, f"[{ip6}]" if ip6 else "", fqdn, fqdn.lower(), host, host.lower(), "localhost", "127.0.0.1"]:
+              if h and h not in hosts:
+                  hosts.append(h)
+          origins = []
+          for h in hosts:
+              origins.append(f"https://{h}:47990")
+              origins.append(f"https://{h}")
+          print(",".join(origins))
+          PYEOF
+          )
+
+          STREAM_CG_ID=$(cat /tmp/stream_display_id.txt 2>/dev/null || echo "2")
+          ACTIVE_RES=$(cat /tmp/active_resolution.txt 2>/dev/null || echo "unknown")
+
+          cat << EOF > ~/.config/sunshine/sunshine.conf
+          sunshine_name = macOS-Bitrise-M6-Runner
+          address_family = both
+          origin_web_ui_allowed = wan
+          csrf_allowed_origins = $ORIGINS
+          output_name = $STREAM_CG_ID
+          encoder = videotoolbox
+          vt_coder = cavlc
+          vt_realtime = enabled
+          vt_software = disabled
+          fec_percentage = 5
+          qp = 26
+          min_threads = 2
+          EOF
+          sed -i '' 's/^[[:space:]]*//' ~/.config/sunshine/sunshine.conf
+
+          echo "=== sunshine.conf with CSRF fix (Tailscale origins added) ==="
+          cat ~/.config/sunshine/sunshine.conf
+
+          sunshine ~/.config/sunshine/sunshine.conf --creds "$SUN_USER" "$SUN_PASS"
+
+          # Preflight: verify Web UI auth + CSRF with a Tailscale-IP Origin
+          sunshine ~/.config/sunshine/sunshine.conf > /tmp/sunshine-preflight.log 2>&1 &
+          PRE_PID=$!
+          CSRF_STATUS="untested"
+          for i in {1..15}; do
+            sleep 1
+            HTTP_CODE=$(curl -k -s -o /tmp/pin_resp.txt -w "%{http_code}" \
+              -u "${SUN_USER}:${SUN_PASS}" \
+              -X POST \
+              -H "Origin: https://${TS_IP}:47990" \
+              -H "Content-Type: application/json" \
+              -d '{"pin":"0000","name":"preflight","pairing_id":"00000000000000000000000000000000"}' \
+              "https://${TS_IP}:47990/api/pin" || true)
+            if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "400" ]; then
+              RESP_BODY=$(cat /tmp/pin_resp.txt 2>/dev/null || true)
+              if echo "$RESP_BODY" | grep -qi "csrf"; then
+                CSRF_STATUS="blocked_csrf_${HTTP_CODE}"
+                echo "CSRF blocked: $RESP_BODY"
+              else
+                CSRF_STATUS="passed_${HTTP_CODE}"
+                echo "Sunshine Web UI auth & CSRF check PASSED (HTTP $HTTP_CODE: $RESP_BODY)"
+                break
+              fi
+            elif [ "$HTTP_CODE" != "000" ]; then
+              CSRF_STATUS="http_${HTTP_CODE}"
+              echo "Attempt $i returned HTTP $HTTP_CODE: $(cat /tmp/pin_resp.txt 2>/dev/null || true)"
+            fi
+          done
+          for i in {1..8}; do
+            if grep -qE "No screen capture permission|Found H\.264 encoder|Screencapture failed" /tmp/sunshine-preflight.log 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          kill $PRE_PID 2>/dev/null || true
+          wait $PRE_PID 2>/dev/null || true
+
+          echo "=== Sunshine preflight log (tail) ==="
+          tail -40 /tmp/sunshine-preflight.log || true
+
+          CAPTURE_STATUS="unknown"
+          if grep -qi "No screen capture permission" /tmp/sunshine-preflight.log 2>/dev/null; then
+            CAPTURE_STATUS="needs_screen_capture_permission"
+          elif grep -qi "Found H.264 encoder" /tmp/sunshine-preflight.log 2>/dev/null; then
+            CAPTURE_STATUS="granted_natively"
+          fi
+
+          mkdir -p /tmp/conn-info
+          cp /tmp/sunshine-preflight.log /tmp/conn-info/sunshine-preflight.log 2>/dev/null || true
+          CPU_CHIP=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo unknown)
+          MACOS_VER=$(sw_vers -productVersion 2>/dev/null || echo unknown)
+          GUI_USER=$(cat /tmp/conn-info/gui-username.txt 2>/dev/null || echo gui)
+          GUI_UID=$(cat /tmp/conn-info/gui-uid.txt 2>/dev/null || echo unknown)
+          GUI_AUTH=$(cat /tmp/conn-info/gui-auth.txt 2>/dev/null || echo unknown)
+          python3 - "$TS_IP" "$TS_IPV6" "$TS_FQDN" "$TS_HOST" "$SUN_USER" "$CSRF_STATUS" "$STREAM_CG_ID" "$ACTIVE_RES" "$CAPTURE_STATUS" "$CPU_CHIP" "$MACOS_VER" "$GUI_USER" "$GUI_UID" "$GUI_AUTH" << 'PYEOF' > /tmp/conn-info/connection-info.json
+          import json, sys
+          ip4, ip6, fqdn, host, user, csrf, disp_id, active_res, cap_status, cpu_chip, macos_ver, gui_user, gui_uid, gui_auth = sys.argv[1:15]
+          print(json.dumps({
+              "tailscale_ipv4": ip4,
+              "tailscale_ipv6": ip6,
+              "tailscale_fqdn": fqdn,
+              "tailscale_hostname": host,
+              "sunshine_web_ui": f"https://{ip4}:47990",
+              "sunshine_web_ui_fqdn": f"https://{fqdn}:47990" if fqdn else "",
+              "username": user,
+              "password": "SUNSHINE_PASSWORD repo secret (see owner)",
+              "gui_profile_username": gui_user,
+              "gui_profile_uid": gui_uid,
+              "gui_profile_auth": gui_auth,
+              "gui_profile_password": "GUI_PASSWORD repo secret (see owner)",
+              "macos_version": macos_ver.strip(),
+              "cpu_chip": cpu_chip.strip(),
+              "csrf_preflight": csrf,
+              "screen_capture_status": cap_status,
+              "stream_display_id": disp_id,
+              "active_resolution": active_res,
+              "target_resolution": "1200x720@60"
+          }, indent=2))
+          PYEOF
+          cat /tmp/conn-info/connection-info.json
+
+          {
+            echo "## Sunshine on Bitrise M6 runner"
+            echo
+            echo "| Item | Value |"
+            echo "| --- | --- |"
+            echo "| Tailscale IPv4 | \`$TS_IP\` |"
+            echo "| Tailscale FQDN | \`$TS_FQDN\` |"
+            echo "| Sunshine Web UI | https://${TS_IP}:47990 |"
+            echo "| Username | \`$SUN_USER\` |"
+            echo "| Second admin profile | \`$GUI_USER\` (uid $GUI_UID, auth $GUI_AUTH), password = \`GUI_PASSWORD\` repo secret |"
+            echo "| Display | StreamDisplay CG id $STREAM_CG_ID, $ACTIVE_RES (target 1200x720@60) |"
+            echo "| CSRF preflight | \`$CSRF_STATUS\` |"
+            echo "| Screen capture | \`$CAPTURE_STATUS\` |"
+            echo "| CPU | $CPU_CHIP ($(sysctl -n hw.ncpu) cores) |"
+            echo "| RAM | $(awk -v b="$(sysctl -n hw.memsize)" 'BEGIN { printf "%.2f GiB", b / 1073741824 }') |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Publish connection info while the session is live (artifact is
+      # downloadable via the API / gh run download during the last step)
+      - name: Upload connection info
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunshine-connection-info
+          path: /tmp/conn-info/
+          retention-days: 1
+
+      # 8. Keep Sunshine alive until the job timeout (840 min) or manual
+      #    cancel. Cancel this run in the GitHub UI when done streaming.
+      - name: Start Sunshine & keep session alive
+        env:
+          SUN_USER: runner
+        run: |
+          caffeinate -d -i -m -s -u &
+          pgrep -x BetterDisplay >/dev/null || (/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay >/tmp/betterdisplay.log 2>&1 </dev/null &)
+          killall Dock 2>/dev/null || true
+          killall Finder 2>/dev/null || true
+          sudo purge 2>/dev/null || true
+
+          TS_IP=$(sudo tailscale ip -4 | head -n1 | tr -d '[:space:]')
+          TS_FQDN=$(sudo tailscale status --json | python3 -c 'import sys,json; print(json.load(sys.stdin).get("Self",{}).get("DNSName","").rstrip("."))' 2>/dev/null || true)
+          echo "=========================================================="
+          echo "SUNSHINE LIVE ON BITRISE M6 RUNNER"
+          echo "=========================================================="
+          echo "Tailscale IPv4:    $TS_IP"
+          echo "Tailscale FQDN:    $TS_FQDN"
+          echo "Sunshine Web UI:   https://${TS_IP}:47990"
+          echo "Username:          $SUN_USER"
+          echo "Password:          (the SUNSHINE_PASSWORD repo secret)"
+          echo "Second admin user: gui (password = the GUI_PASSWORD repo secret)"
+          echo "Moonlight:         add host $TS_IP, then approve the PIN in the Web UI"
+          echo "Session ends at job timeout (840 min) - cancel this run when done"
+          echo "=========================================================="
+
+          while true; do
+            sunshine ~/.config/sunshine/sunshine.conf || true
+            echo "Sunshine exited - restarting in 5 seconds..."
+            sleep 5
+          done
