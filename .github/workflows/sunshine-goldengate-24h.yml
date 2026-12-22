@@ -1,7 +1,7 @@
-name: Sunshine Goldengate 24h (osx-goldengate / g2.mac.m6.6c-14g)
+name: Sunshine Goldengate 24h (osx-goldengate / g2.mac.m6.12c-28g)
 
 # Manual dispatch only: long-lived Sunshine session on a Bitrise Build Hub
-# M6 Large runner (6 CPU / 14 GiB, macOS Golden Gate), 24h timeout.
+# M6 X-Large runner (12 CPU / 28 GiB, macOS Golden Gate), 24h timeout.
 # Secrets required:
 #   TAILSCALE_AUTHKEY   - Tailscale auth key (never commit this)
 #   SUNSHINE_PASSWORD   - Sunshine Web UI password (user: runner)
@@ -14,8 +14,8 @@ permissions:
 
 jobs:
   sunshine:
-    name: Sunshine Goldengate 24h (osx-goldengate / g2.mac.m6.6c-14g)
-    runs-on: [bitrise-runner-Runner, image:osx-goldengate, machine_type:g2.mac.m6.6c-14g]
+    name: Sunshine Goldengate 24h (osx-goldengate / g2.mac.m6.12c-28g)
+    runs-on: [bitrise-runner-Runner, image:osx-goldengate, machine_type:g2.mac.m6.12c-28g]
     timeout-minutes: 1440
     steps:
       # 1. Install display tools first (needed to create the display)
