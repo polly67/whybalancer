@@ -15,7 +15,7 @@ permissions:
 jobs:
   sunshine:
     name: Sunshine Goldengate 24h (osx-goldengate / g2.mac.m6.12c-28g)
-    runs-on: [bitrise-runner-Runner, image:osx-goldengate, machine_type:g2.mac.m6.12c-28g]
+    runs-on: bitrise-runner-Meranba
     timeout-minutes: 1440
     steps:
       # 1. Install display tools first (needed to create the display)
